@@ -1,0 +1,2 @@
+## One Loader row for the local plugin; the Client half arrives through dsh.client.
+- insert: [{ id: session-hide, name: 'dsh-plugin-session-hide' }]

@@ -1,0 +1,9 @@
+{
+  "meta": {
+    "title": "Archived sessions toggle",
+    "description": "Keeps archived sessions hidden by default and adds one header button (left of search) to show or hide them; shown archived sessions are the only rows listed and stay grouped by workspace."
+  },
+  "toggle.label": "Archived sessions",
+  "toggle.show": "Show archived sessions ({n})",
+  "toggle.hide": "Hide archived sessions ({n})"
+}
