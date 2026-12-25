@@ -1,8 +1,8 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import {
-  VIEW_PERSIST, HIDDEN_MODE, VISIBLE_MODE, HIT, MIGRATION_KEY,
-  archivedVisible, nextFilter, migrationPlan, normalizeMigrated, resolveViewStore, decidePlacement,
+  VIEW_PERSIST, HIDDEN_MODE, VISIBLE_MODE, HIT, HOST_BUTTON, MIGRATION_KEY,
+  archivedVisible, nextFilter, migrationPlan, normalizeMigrated, resolveViewStore,
 } from '../lib/archived-toggle.mjs'
 
 test('constants: built-in fingerprint, only/default modes, 28px hit area, plugin-owned migration key', () => {
@@ -11,6 +11,12 @@ test('constants: built-in fingerprint, only/default modes, 28px hit area, plugin
   assert.equal(VISIBLE_MODE, 'only')
   assert.equal(HIT, 28)
   assert.equal(MIGRATION_KEY, 'dsh.plugin.session-archived-toggle.v1')
+})
+
+test('HOST_BUTTON mirrors the host header icon buttons (28px box, 8px radius, 16px glyph, 4px gap)', () => {
+  assert.deepEqual(HOST_BUTTON, { size: 28, radius: 8, icon: 16, gap: 4 })
+  assert.equal(HOST_BUTTON.size, HIT)
+  assert.ok(Object.isFrozen(HOST_BUTTON))
 })
 
 test('archivedVisible / nextFilter: any non-default filter counts as visible', () => {
@@ -95,22 +101,4 @@ test('resolveViewStore: scans past unrelated entries and accepts the first share
   const store = { getSnapshot: () => ({ archivedFilter: 'only' }), subscribe: () => () => {}, actions: { setArchivedFilter() {} } }
   const result = resolveViewStore([{ store: { create: () => ({}) } }, { store: sharedHandle(store) }])
   assert.equal(result.instance, store)
-})
-
-const placed = { header: true, layer: true, wide: true, searchExpanded: false, leftLimit: 64, rightEdge: 172, coverInside: true, search: { top: 4, height: 28 }, layerRect: { left: 0, top: 0 } }
-
-test('decidePlacement: 28px box ends 4px left of the search button, vertically centred on it', () => {
-  assert.deepEqual(decidePlacement(placed), { placement: { left: 144, top: 4 } })
-  const offset = decidePlacement({ ...placed, search: { top: 10, height: 32 }, layerRect: { left: 100, top: 50 } })
-  assert.deepEqual(offset, { placement: { left: 44, top: -38 } })
-})
-
-test('decidePlacement: every hiding condition has its own reason', () => {
-  assert.deepEqual(decidePlacement({ ...placed, header: false }), { reason: 'no-anchor' })
-  assert.deepEqual(decidePlacement({ ...placed, layer: false }), { reason: 'no-anchor' })
-  assert.deepEqual(decidePlacement({ ...placed, wide: false }), { reason: 'rail' })
-  assert.deepEqual(decidePlacement({ ...placed, searchExpanded: true }), { reason: 'search' })
-  assert.deepEqual(decidePlacement({ ...placed, rightEdge: 64 + 27 }), { reason: 'space' })
-  assert.deepEqual(decidePlacement({ ...placed, rightEdge: 64 + 28 }), { placement: { left: 64, top: 4 } })
-  assert.deepEqual(decidePlacement({ ...placed, coverInside: false }), { reason: 'occluded' })
 })

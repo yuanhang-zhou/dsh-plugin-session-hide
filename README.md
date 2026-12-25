@@ -21,8 +21,18 @@ grouped by workspace.
 
 - On first enable after installing this version, archived rows that were visible
   are hidden once; afterwards the filter is yours to change.
-- The button hides while the sidebar is collapsed, the search box is expanded, or
-  another overlay covers its spot; it comes back by itself.
+- The button is a real child of the workspace header (a right-aligned flex slot
+  inserted just before the search area, with the button rendered into it through
+  a React portal), so it is laid out, spaced and scrolled by the header exactly
+  like the search, view-options and add-workspace buttons — no measuring, no
+  lag while the sidebar scrolls. It is styled like them too: 28px box, 8px
+  corners, 16px glyph, the header's own 4px gap, same hover and focus colours.
+- The button is not shown while the sidebar is collapsed to the rail or the
+  search box is expanded (its slot is set to `display: none` so the expanded
+  search keeps its full width); it comes back by itself. If the host re-renders
+  the header, the button is re-attached automatically: header changes are
+  observed directly, and a light 500ms heartbeat (a single connectivity check
+  per tick) covers a header that is replaced without any notification.
 - This version no longer provides the earlier "隐藏会话 / 恢复全部" context-menu
   action, and it removes that version's saved list.
 

@@ -1,9 +1,16 @@
 /**
- * dsh-plugin-session-hide v2 — Client half (browser module-table factory).
+ * dsh-plugin-session-hide v3 — Client half (browser module-table factory).
  *
  * Keeps archived sessions hidden by default and adds one toggle button to the
- * workspace header (immediately left of its search button) that shows or hides
+ * workspace header — immediately left of its search button — that shows or hides
  * every archived session; shown archived sessions stay grouped by workspace.
+ *
+ * The button is a real child of the host header: the plugin inserts a
+ * right-aligned flex <span data-session-hide-slot> into the header's flex flow right
+ * before the search area and renders the button into it with ReactDOM.createPortal.
+ * Position and spacing therefore come from the header's own flex layout and gap,
+ * exactly like the host's search / view-options / add-workspace buttons, and the
+ * button scrolls with the header natively — no coordinate measuring, no delay.
  *
  * The plugin owns no list of its own. It drives the built-in view filter of
  * ui-workspace (`archivedFilter`) through that plugin's shared view store
@@ -14,12 +21,13 @@
  *
  * First enable migrates once: if archived rows are visible, switch to hidden.
  * The v1 "隐藏会话 / 恢复全部" feature is gone; its persisted key is removed here.
- * Only baseline modules are required: react and @deepseek-ai/dsh-client-store.
+ * Only baseline modules are required: react, react-dom and @deepseek-ai/dsh-client-store.
  */
 window.__ModuleLoader__.load({
   id: 'dsh-plugin-session-hide',
   factory(require) {
     const React = require('react')
+    const { createPortal } = require('react-dom')
     const { defineStore } = require('@deepseek-ai/dsh-client-store')
     const h = React.createElement
     const { useLayoutEffect, useRef, useState, useSyncExternalStore } = React
@@ -36,6 +44,13 @@ window.__ModuleLoader__.load({
 
     /** Hit area of the header button, matching the host's 28px header buttons. */
     const HIT = 28
+
+    /**
+     * Geometry of the host's header icon buttons, mirrored so the toggle matches its
+     * neighbours (dsh-client-ui-workspace WorkspaceBrowser.module.css: .iconButton is a
+     * 28px box with --dsw-radius-sm = 8px corners and 16px glyphs; .sectionHeader gap = 4px).
+     */
+    const HOST_BUTTON = Object.freeze({ size: HIT, radius: 8, icon: 16, gap: 4 })
 
     /** Persist key of the plugin's one-time migration flag. */
     const MIGRATION_KEY = 'dsh.plugin.session-archived-toggle.v1'
@@ -113,32 +128,15 @@ window.__ModuleLoader__.load({
       }
       return { instance: null, reason }
     }
-
-    /**
-     * Placement verdict from measured header geometry. Reasons: 'no-anchor'
-     * (header or layer missing/hidden), 'rail' (collapsed sidebar), 'search'
-     * (search expanded), 'space' (less than HIT px between the title and the search
-     * button), 'occluded' (another element covers the spot). Otherwise
-     * { placement: { left, top } } relative to the overlay layer.
-     */
-    function decidePlacement({ header, layer, wide, searchExpanded, leftLimit, rightEdge, coverInside, search, layerRect }) {
-      if (!header || !layer) return { reason: 'no-anchor' }
-      if (!wide) return { reason: 'rail' }
-      if (searchExpanded) return { reason: 'search' }
-      if (!(rightEdge - leftLimit >= HIT)) return { reason: 'space' }
-      if (!coverInside) return { reason: 'occluded' }
-      return { placement: { left: rightEdge - HIT - layerRect.left, top: search.top + (search.height - HIT) / 2 - layerRect.top } }
-    }
     // </session-hide-pure>
 
     const NS = 'session-hide'
     const TOGGLE_ID = 'session-hide.archived-toggle'
-    const OVERLAY_ORDER = -10 // sort before popups/dialogs sharing shell.overlay so they paint above us
+    const OVERLAY_ORDER = -10 // shell.overlay entry; the entry itself renders only the portal
     const SLOT = 'sidebar.workspaces' // ui-workspace registers the workspace browser, and its view store, here
-    const GAP = 4 // = workspace header gap, px
     const HEADER = '[data-sidebar-workspace-header]' // stable marker published by ui-workspace
-    const OVERLAY_LAYER = '[data-shell-overlay]' // frame-wide overlay layer that hosts this entry
-    const RECHECK_MS = 250 // poll only while an overlay covers the spot (it emits no event when it leaves)
+    const SLOT_MARKER = 'data-session-hide-slot' // our slot span inside the header
+    const SYNC_MS = 500 // heartbeat: re-sync only while the slot is missing or detached
     const ARCHIVE_ICON = 'dsw-icon-archive-outline-regular'
 
     const zh = {
@@ -168,157 +166,156 @@ window.__ModuleLoader__.load({
       return h('svg', svg, shapes.map(([tag, attrs], index) => h(tag, { key: index, ...attrs })))
     }
 
-    function onScreen(element) {
-      if (!element) return false
-      const rect = element.getBoundingClientRect()
-      return rect.width > 0 && rect.height > 0 && rect.right > 0 && rect.bottom > 0
-        && rect.left < window.innerWidth && rect.top < window.innerHeight
-    }
-
     /**
-     * Read the header geometry (never writing to host elements) and let
-     * decidePlacement() return the box position or the reason to hide.
+     * The header's search button: its first <button> that is not our own. In wide mode
+     * that is the search button (DOM order: label, search area, trailing actions). The
+     * collapsed rail header has no inline search input, so it has no search button — only
+     * the add-workspace button, which must not be mistaken for one.
      */
-    function computePlacement(header, layer, own) {
-      if (!header || !layer) return decidePlacement({ header: false, layer: false })
-      const search = header.querySelector('button')
-      const wide = search !== null && header.querySelector('input[type="text"]') !== null
-      const hr = header.getBoundingClientRect()
-      const sr = search ? search.getBoundingClientRect() : { left: 0, top: 0, width: 0, height: 0 }
-      if (hr.width === 0 || (search !== null && (sr.width === 0 || sr.height === 0))) return { reason: 'no-anchor' }
-      const label = header.firstElementChild
-      const labelRect = label && label.tagName === 'SPAN' ? label.getBoundingClientRect() : null
-      const labelShown = labelRect !== null && labelRect.width > 0 && getComputedStyle(label).visibility !== 'hidden'
-      const lr = layer.getBoundingClientRect()
-      const rightEdge = sr.left - GAP
-      const cover = document.elementFromPoint(rightEdge - HIT / 2, sr.top + sr.height / 2)
-      const coverInside = !!cover && (header.contains(cover) || !!(own && own.contains(cover)))
-      return decidePlacement({
-        header: true, layer: true, wide,
-        searchExpanded: search !== null && search.getAttribute('aria-expanded') === 'true',
-        leftLimit: (labelShown ? labelRect.right : hr.left + 8) + GAP,
-        rightEdge, coverInside,
-        search: { top: sr.top, height: sr.height },
-        layerRect: { left: lr.left, top: lr.top },
-      })
+    function findSearchButton(header) {
+      if (!header || typeof header.querySelectorAll !== 'function') return null
+      if (header.querySelector('input[type="text"]') === null) return null
+      for (const button of header.querySelectorAll('button')) {
+        if (!(button.closest && button.closest('[' + SLOT_MARKER + ']'))) return button
+      }
+      return null
     }
 
-    function sameDecision(a, b) {
-      if (a === b) return true
-      if (a.placement && b.placement) return a.placement.left === b.placement.left && a.placement.top === b.placement.top
-      return a.reason === b.reason
+    /** The direct child of `parent` that contains `node`, or null. */
+    function directChildOf(parent, node) {
+      let current = node
+      while (current && current.parentElement !== parent) current = current.parentElement
+      return current && current.parentElement === parent ? current : null
     }
 
-    // Theme tokens only (--dsw-alias-*); geometry is literal px.
+    // Mirrors the host's .iconButton: 28px box, 8px radius (--dsw-radius-sm), transparent
+    // background, secondary label colour, hover background, 2px inner focus ring; the pressed
+    // state uses the active background/primary label. Spacing to the neighbours comes from the
+    // header's own flex gap. Theme tokens only (--dsw-alias-*); px otherwise.
     const STYLE = `
-.session-hide-toggle{position:absolute;width:${HIT}px;height:${HIT}px;box-sizing:border-box}
-.session-hide-toggle-button{position:relative;display:flex;align-items:center;justify-content:center;width:${HIT}px;height:${HIT}px;margin:0;padding:0;border:0;border-radius:4px;background:transparent;color:var(--dsw-alias-label-secondary);cursor:pointer;box-sizing:border-box}
+.session-hide-toggle-button{position:relative;display:inline-flex;align-items:center;justify-content:center;flex:none;width:${HOST_BUTTON.size}px;height:${HOST_BUTTON.size}px;margin:0;padding:0;border:none;border-radius:${HOST_BUTTON.radius}px;background:transparent;color:var(--dsw-alias-label-secondary);cursor:pointer;box-sizing:border-box;animation:session-hide-wide-in 200ms ease-in-out}
 .session-hide-toggle-button:focus-visible{outline:2px solid var(--dsw-alias-state-business-primary);outline-offset:-2px}
 .session-hide-toggle-button[aria-pressed="true"]{background:var(--dsw-alias-interactive-bg-active);color:var(--dsw-alias-label-primary)}
 @media (hover:hover){.session-hide-toggle-button:not([aria-pressed="true"]):hover{background:var(--dsw-alias-interactive-bg-hover)}}
+@media (prefers-reduced-motion:reduce){.session-hide-toggle-button{animation:none}}
+@keyframes session-hide-wide-in{from{opacity:0}}
 `
 
     /**
-     * shell.overlay entry: a 28px toggle over the workspace header. Pressed means
-     * archived rows are visible (any non-default built-in filter). The archived
-     * count appears only in the tooltip (no badge, per the user's request). Reads
-     * host geometry only; every observer, frame loop and timer is removed on
-     * unmount, and the re-measure poll runs only while the spot is covered.
+      * shell.overlay entry. Inserts a right-aligned flex <span data-session-hide-slot> into the
+      * host header right before the search area and portals the button into it, so the button is
+     * laid out and scrolled by the header itself like the host's other controls. The button is
+     * not rendered while the header has no search button (collapsed rail) or the search box is
+     * expanded. Host re-renders that replace the header are picked up by observers on the header
+     * and its parent plus a light heartbeat that only acts while the slot is missing or detached.
+     * Unmounting removes the slot, the heartbeat and every observer. Pressed means archived rows
+     * are visible (any non-default built-in filter); the archived count lives only in the tooltip.
      */
     function ArchivedToggleButton({ filterSource, toggle, useWorkspaces, t }) {
       // Live built-in filter (the source reads the shared view store instance).
       const filter = useSyncExternalStore(filterSource.subscribe, filterSource.getSnapshot)
       const pressed = archivedVisible(filter)
       const archivedCount = useWorkspaces((state) => (state.archivedSessionIds ?? []).length)
-      const [decision, setDecision] = useState({ reason: 'no-anchor' })
-      const decisionRef = useRef(null)
-      decisionRef.current = decision
-      const rootRef = useRef(null)
+      // { slot, visible }: where the button lives and whether it should be rendered there.
+      const [mount, setMount] = useState({ slot: null, visible: false })
+      const slotRef = useRef(null)
 
       useLayoutEffect(() => {
         if (typeof document === 'undefined') return undefined
-        let layer = document.querySelector(OVERLAY_LAYER)
-        const frameRoot = layer ? layer.offsetParent : null
-        let raf = 0
-        let recheck = 0
-        const animating = () => !!frameRoot && typeof frameRoot.hasAttribute === 'function'
-          && (frameRoot.hasAttribute('data-animating') || frameRoot.hasAttribute('data-dragging'))
-        const measure = () => {
-          const header = document.querySelector(HEADER)
-          layer = layer || document.querySelector(OVERLAY_LAYER)
-          const anchorLayer = (rootRef.current && rootRef.current.offsetParent) || layer
-          const next = computePlacement(header, anchorLayer, rootRef.current)
-          if (!sameDecision(next, decisionRef.current)) {
-            decisionRef.current = next
-            setDecision(next)
-          }
-          // Follow sidebar collapse/expand animations and width drags frame by frame.
-          if (animating() && raf === 0) {
-            raf = requestAnimationFrame(() => { raf = 0; measure() })
-          }
-          // Only a covering overlay emits nothing when it goes away: poll just for that case.
-          if (next.reason === 'occluded' && recheck === 0) {
-            recheck = setTimeout(() => { recheck = 0; measure() }, RECHECK_MS)
-          } else if (next.reason !== 'occluded' && recheck !== 0) {
-            clearTimeout(recheck)
-            recheck = 0
-          }
-        }
-        measure()
+        let heartbeat = 0
+        let observedHeader = null
         const disposers = []
-        const header = document.querySelector(HEADER)
-        if (header && typeof ResizeObserver !== 'undefined') {
-          const observer = new ResizeObserver(measure)
-          observer.observe(header)
-          disposers.push(() => observer.disconnect())
-        }
-        if (typeof MutationObserver !== 'undefined') {
-          if (header) {
-            const observer = new MutationObserver(measure)
-            observer.observe(header, { attributes: true, childList: true, subtree: true, attributeFilter: ['class', 'aria-expanded', 'style'] })
-            disposers.push(() => observer.disconnect())
+        const disconnectAll = () => { for (const dispose of disposers.splice(0)) dispose() }
+        const sync = () => {
+          const header = document.querySelector(HEADER)
+          const search = findSearchButton(header)
+          const anchor = search ? directChildOf(header, search) : null
+          let slot = slotRef.current
+          if (header && search && anchor) {
+            if (!slot || !slot.isConnected || slot.parentElement !== header) {
+              if (slot && slot.parentNode) slot.parentNode.removeChild(slot)
+              // A previous plugin lifetime may have left a slot behind (e.g. an interrupted
+              // reload): drop every stale slot in this header before inserting a fresh one.
+              for (const stale of header.querySelectorAll('[' + SLOT_MARKER + ']')) {
+                if (stale !== slot && stale.parentNode) stale.parentNode.removeChild(stale)
+              }
+              slot = document.createElement('span')
+              slot.setAttribute(SLOT_MARKER, '')
+              // A right-aligned flex box that takes all free space. The header's search slot
+              // carries margin-left:auto, which would otherwise swallow the free space and
+              // strand the button next to the title (display:contents), while an auto margin of
+              // our own would split the space in half. Growing first leaves the auto margin
+              // nothing, so the button ends up exactly one header gap left of the search area.
+              slot.style.display = 'flex'
+              slot.style.flex = '1 1 auto'
+              slot.style.minWidth = '0'
+              slot.style.justifyContent = 'flex-end'
+              slot.style.alignItems = 'center'
+              header.insertBefore(slot, anchor)
+              slotRef.current = slot
+            }
+            // The host may re-order the header's children: keep the slot right before the search area.
+            if (slot.nextElementSibling !== anchor) header.insertBefore(slot, anchor)
+          } else if (slot) {
+            // Collapsed rail or no header: nothing to attach to.
+            if (slot.parentNode) slot.parentNode.removeChild(slot)
+            slotRef.current = null
+            slot = null
           }
-          if (frameRoot) {
-            const observer = new MutationObserver(measure)
-            observer.observe(frameRoot, { attributes: true, attributeFilter: ['data-animating', 'data-dragging', 'data-sidebar-collapsed', 'data-sidebar-drawer', 'style'] })
-            disposers.push(() => observer.disconnect())
+          if (header !== observedHeader) {
+            observedHeader = header
+            disconnectAll()
+            if (header && typeof MutationObserver !== 'undefined') {
+              // Search expand/collapse changes the search button's aria-expanded and the header's children.
+              const onHeader = new MutationObserver(sync)
+              onHeader.observe(header, { attributes: true, childList: true, subtree: true, attributeFilter: ['aria-expanded', 'class'] })
+              disposers.push(() => onHeader.disconnect())
+              // The host replacing the header inside the same parent (HMR, wide/rail switch).
+              if (header.parentElement) {
+                const onParent = new MutationObserver(sync)
+                onParent.observe(header.parentElement, { childList: true })
+                disposers.push(() => onParent.disconnect())
+              }
+            }
           }
+          // Hidden (search expanded): display:none keeps the host's expanded-search layout intact —
+          // a still-growing empty flex box would otherwise take width from the search box.
+          const visible = slot !== null && search !== null && search.getAttribute('aria-expanded') !== 'true'
+          if (slot !== null) slot.style.display = visible ? 'flex' : 'none'
+          setMount((previous) => (previous.slot === slot && previous.visible === visible ? previous : { slot, visible }))
         }
-        window.addEventListener('resize', measure)
+        sync()
+        // A whole-ancestor remount notifies nobody: re-sync on a light heartbeat, but only act
+        // while the slot is gone or detached. Nothing else needs re-measuring — layout is native.
+        const beat = () => {
+          if (!slotRef.current || !slotRef.current.isConnected) sync()
+          heartbeat = setTimeout(beat, SYNC_MS)
+        }
+        heartbeat = setTimeout(beat, SYNC_MS)
         return () => {
-          if (raf !== 0) cancelAnimationFrame(raf)
-          if (recheck !== 0) clearTimeout(recheck)
-          window.removeEventListener('resize', measure)
-          for (const dispose of disposers) dispose()
+          clearTimeout(heartbeat)
+          disconnectAll()
+          const slot = slotRef.current
+          if (slot && slot.parentNode) slot.parentNode.removeChild(slot)
+          slotRef.current = null
         }
       }, [])
 
-      const shown = decision.placement !== undefined
+      if (!mount.visible || !mount.slot) return null
       const title = pressed ? t('toggle.hide', { n: archivedCount }) : t('toggle.show', { n: archivedCount })
-      return h('div', {
-        ref: rootRef,
-        'data-session-hide-toggle': '',
-        'data-session-hide-pressed': pressed ? 'true' : 'false',
-        style: {
-          position: 'absolute',
-          left: decision.placement ? decision.placement.left : 0,
-          top: decision.placement ? decision.placement.top : 0,
-          width: HIT,
-          height: HIT,
-          display: shown ? 'block' : 'none',
-          pointerEvents: shown ? 'auto' : 'none',
-        },
-      },
-      h('style', null, STYLE),
-      shown ? h('button', {
-        type: 'button',
-        className: 'session-hide-toggle-button',
-        'aria-label': t('toggle.label'),
-        'aria-pressed': pressed ? 'true' : 'false',
-        title,
-        onClick: () => toggle(),
-      },
-      h(Glyph, { id: ARCHIVE_ICON, size: 16, shapes: ARCHIVE_SHAPES })) : null)
+      return createPortal(
+        h(React.Fragment, null,
+          h('style', null, STYLE),
+          h('button', {
+            type: 'button',
+            className: 'session-hide-toggle-button',
+            'aria-label': t('toggle.label'),
+            'aria-pressed': pressed ? 'true' : 'false',
+            title,
+            onClick: () => toggle(),
+          }, h(Glyph, { id: ARCHIVE_ICON, size: HOST_BUTTON.icon, shapes: ARCHIVE_SHAPES }))),
+        mount.slot,
+      )
     }
     ArchivedToggleButton.displayName = 'SessionHideArchivedToggleButton'
 
